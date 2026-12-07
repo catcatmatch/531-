@@ -1,7 +1,7 @@
 /* Scoped offline bundle. Personal records remain in localStorage. */
-const PREFIX='531-train:'+self.registration.scope+':';
-const CACHE=PREFIX+'v6.0.0';
-const STATIC=['./','./index.html','./style.css','./logic.js','./model.js','./app.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png'];
+const PREFIX='krypteia-train:'+self.registration.scope+':';
+const CACHE=PREFIX+'v1.0.0';
+const STATIC=['./','./index.html','./style.css','./logic.js','./model.js','./app.js','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png','./icons/apple-touch-icon.png','./icons/icon.svg'];
 const ASSETS=new Set(STATIC.map(path=>new URL(path,self.registration.scope).href));
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(STATIC)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith(PREFIX)&&key!==CACHE).map(key=>caches.delete(key)))),self.clients.claim()])));

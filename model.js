@@ -1,260 +1,324 @@
-/* 531 TRAIN v6 — browser-independent records, progress and migration. */
+/* Krypteia TRAIN — pure record, progression and legacy import model.
+   Browser storage is owned by app.js; this module never overwrites old 531 data. */
 (function (global) {
   'use strict';
-  const L = typeof module !== 'undefined' && module.exports
-    ? require('./logic.js') : global.FiveThreeOneLogic;
-  const VERSION = 6;
+  const L = typeof module !== 'undefined' && module.exports ? require('./logic.js') : global.KrypteiaLogic;
+  const VERSION = 1, PROGRAM = 'krypteia-2day', SET_COUNT = 5;
   const LIFTS = ['squat', 'bench', 'dead', 'press'];
-  const MODES = ['531', '351'];
+  const SLOTS = ['a', 'b'];
   const clone = value => JSON.parse(JSON.stringify(value));
+  const object = value => !!value && typeof value === 'object' && !Array.isArray(value);
+  const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+  const finite = value => value !== null && value !== '' && value !== undefined && Number.isFinite(Number(value));
+  const time = (value, fallback = Date.now()) => finite(value) ? Number(value) : fallback;
+  const count = value => (typeof value === 'number' || typeof value === 'string') &&
+    String(value).trim() !== '' && Number.isSafeInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 9999 ? Number(value) : null;
+  const weight = value => (typeof value === 'number' || typeof value === 'string') &&
+    String(value).trim() !== '' && Number.isFinite(Number(value)) && Number(value) >= 0 && Number(value) <= 9999 ? Number(value) : null;
+  const done = session => session?.completedAt !== null && session?.completedAt !== undefined;
+  const exerciseById = id => (L.EXERCISES || []).find(exercise => exercise.id === id);
+  const defaultsFor = lift => L.defaultExercises ? L.defaultExercises(lift) :
+    (lift === 'squat' || lift === 'dead' ? { a: 'incline-pushup', b: 'inverted-row' } : { a: 'goblet-squat', b: 'db-rdl' });
+  const allowedExercise = (lift, slot, id) => SLOTS.includes(slot) &&
+    (L.optionsFor ? L.optionsFor(lift, slot).some(exercise => exercise.id === id) : !!exerciseById(id));
   const DEFAULT = {
-    version: VERSION, mode: '351', block: 1, cycle: 1, week: 1, activeLift: 'squat',
-    tm: { squat: 127.5, bench: 82.5, dead: 135, press: 52.5 },
+    version: VERSION, program: PROGRAM, cycle: 1, wave: 1, liftIndex: 0,
+    tm: { squat: 127.5, bench: 82.5, dead: 135, press: 65 }, tmReviewed: false,
     settings: {
-      autoTM: false, deload: true, sound: true, vibrate: true,
-      tabWork: 20, tabRest: 10, tabRounds: 8, tabSets: 1, tabBetween: 60,
-      pullupTargets: { 1: null, 2: null, 3: null, 4: null }
+      deload: false, autoTM: false, sound: true, vibrate: true, restWarm: 60, restWork: 180,
+      tabWork: 20, tabRest: 10, tabRounds: 8, tabSets: 1, tabBetween: 60
     },
-    sessions: {}, history: [], timer: null
+    assistanceSelections: Object.fromEntries(LIFTS.map(lift => [lift, defaultsFor(lift)])),
+    sessions: {}, history: [], legacy: null, timer: null
   };
-  const object = value => value && typeof value === 'object' && !Array.isArray(value);
-  const positiveInt = (value, fallback) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback;
-  const timestamp = value => Number.isFinite(Number(value)) ? Number(value) : Date.now();
-  const reps = values => Array.isArray(values) ? values.filter(value =>
-    value !== '' && value !== null && value !== undefined &&
-    Number.isSafeInteger(Number(value)) && Number(value) >= 0).map(Number) : [];
 
-  function keyFor(state, lift) {
-    return `v6:${state.block}:${state.mode}:${state.cycle}:${state.week}:${lift}`;
+  function validTM(tm) {
+    return object(tm) && LIFTS.every(lift => finite(tm[lift]) && Number(tm[lift]) >= 1 && Number(tm[lift]) <= 2000);
   }
 
-  function getSession(state, lift, create = false) {
-    if (!LIFTS.includes(lift)) return null;
-    const key = keyFor(state, lift);
+  function validLegacy(raw) {
+    return object(raw) && raw.program !== PROGRAM && validTM(raw.tm) && object(raw.sessions) &&
+      Object.values(raw.sessions).every(object) && Array.isArray(raw.history) && raw.history.every(object) &&
+      (!own(raw, 'version') || (finite(raw.version) && Number(raw.version) >= 1 && Number(raw.version) <= 6));
+  }
+
+  function validSession(session) {
+    if (!object(session) || session.program !== PROGRAM || Number(session.version) !== VERSION ||
+      !LIFTS.includes(session.lift) || !validTM(session.tm) || typeof session.key !== 'string' ||
+      !object(session.barbell) || !Object.values(session.barbell).every(object) ||
+      !object(session.choices) || !object(session.assistance) || session.choices.a === session.choices.b) return false;
+    return SLOTS.every(slot => {
+      const entry = session.assistance[slot];
+      if (!allowedExercise(session.lift, slot, session.choices[slot]) || !object(entry) || entry.exercise !== session.choices[slot] ||
+        !Array.isArray(entry.sets) || entry.sets.length !== SET_COUNT || !Array.isArray(entry.drafts) || entry.drafts.length !== SET_COUNT ||
+        (entry.previous !== null && (!Array.isArray(entry.previous) || entry.previous.length !== SET_COUNT))) return false;
+      return entry.sets.every(set => set === null || (object(set) && count(set.reps) !== null &&
+        (set.kg === null || weight(set.kg) !== null) && finite(set.recordedAt))) &&
+        entry.drafts.every(draft => object(draft) && (draft.reps === '' || count(draft.reps) !== null) && (draft.kg === '' || weight(draft.kg) !== null));
+    });
+  }
+
+  function validTimer(timer) {
+    if (timer === null || timer === undefined) return true;
+    const numeric = value => typeof value === 'number' && Number.isFinite(value);
+    if (!object(timer) || !['rest', 'tabata'].includes(timer.kind) || typeof timer.label !== 'string' ||
+      !numeric(timer.durationMs) || timer.durationMs <= 0 || !numeric(timer.remainingMs) || timer.remainingMs < 0 ||
+      !numeric(timer.endAt) || timer.endAt < 0 ||
+      !['running', 'finished', 'alerted'].every(key => typeof timer[key] === 'boolean')) return false;
+    if (timer.kind === 'rest') return timer.phases === null;
+    return Array.isArray(timer.phases) && timer.phases.length > 0 && timer.phases.every(phase =>
+      object(phase) && typeof phase.name === 'string' && numeric(phase.seconds) && phase.seconds > 0 &&
+      (!own(phase, 'kind') || ['prep', 'work', 'rest', 'between'].includes(phase.kind)));
+  }
+
+  function validState(raw) {
+    return object(raw) && raw.program === PROGRAM && Number(raw.version) === VERSION && validTM(raw.tm) &&
+      Number.isSafeInteger(Number(raw.cycle)) && Number(raw.cycle) > 0 &&
+      [1, 2, 3, 4].includes(Number(raw.wave)) && [0, 1, 2, 3].includes(Number(raw.liftIndex)) &&
+      object(raw.settings) && object(raw.sessions) && Object.values(raw.sessions).every(validSession) &&
+      Array.isArray(raw.history) && raw.history.every(validSession) &&
+      validTimer(raw.timer) &&
+      (raw.legacy === null || raw.legacy === undefined || validLegacy(raw.legacy));
+  }
+
+  function normalizeSettings(raw) {
+    const settings = { ...clone(DEFAULT.settings), ...(object(raw) ? raw : {}) };
+    for (const key of ['deload', 'autoTM', 'sound', 'vibrate']) settings[key] = typeof settings[key] === 'boolean' ? settings[key] : DEFAULT.settings[key];
+    const limits = { restWarm: [0, 600], restWork: [0, 600], tabWork: [5, 180], tabRest: [0, 120], tabRounds: [1, 30], tabSets: [1, 10], tabBetween: [0, 300] };
+    for (const [key, [min, max]] of Object.entries(limits)) {
+      const value = Number(settings[key]);
+      settings[key] = Number.isSafeInteger(value) && value >= min && value <= max ? value : DEFAULT.settings[key];
+    }
+    return settings;
+  }
+
+  function blankAssistance(exercise) {
+    return { exercise, sets: Array(SET_COUNT).fill(null), drafts: Array.from({ length: SET_COUNT }, () => ({ reps: '', kg: '' })), previous: null };
+  }
+
+  function normalizeChoices(lift, selected) {
+    const defaults = defaultsFor(lift);
+    const choices = Object.fromEntries(SLOTS.map(slot => [slot,
+      allowedExercise(lift, slot, selected?.[slot]) ? selected[slot] : defaults[slot]]));
+    if (choices.a === choices.b) {
+      choices.b = [defaults.b, defaults.a, ...L.optionsFor(lift, 'b').map(exercise => exercise.id)]
+        .find(id => id !== choices.a && allowedExercise(lift, 'b', id));
+    }
+    return choices;
+  }
+
+  function normalizedSet(value, fallbackTime) {
+    if (!object(value) || count(value.reps) === null) return null;
+    return { reps: count(value.reps), kg: weight(value.kg), recordedAt: time(value.recordedAt, fallbackTime) };
+  }
+
+  function normalizeSession(session) {
+    if (!object(session) || session.program !== PROGRAM || done(session)) return session;
+    session.barbell = object(session.barbell) ? session.barbell : {};
+    session.choices = object(session.choices) ? session.choices : defaultsFor(session.lift);
+    session.assistance = object(session.assistance) ? session.assistance : {};
+    for (const slot of SLOTS) {
+      const id = allowedExercise(session.lift, slot, session.choices[slot]) ? session.choices[slot] : defaultsFor(session.lift)[slot];
+      session.choices[slot] = id;
+      const old = object(session.assistance[slot]) ? session.assistance[slot] : blankAssistance(id);
+      old.exercise = id;
+      old.sets = Array.from({ length: SET_COUNT }, (_, i) => normalizedSet(old.sets?.[i], time(session.startedAt, 0)));
+      old.drafts = Array.from({ length: SET_COUNT }, (_, i) => {
+        const draft = object(old.drafts?.[i]) ? old.drafts[i] : old.sets[i];
+        return { reps: count(draft?.reps) === null ? '' : String(count(draft.reps)), kg: weight(draft?.kg) === null ? '' : String(weight(draft.kg)) };
+      });
+      old.previous = Array.isArray(old.previous) ? Array.from({ length: SET_COUNT }, (_, i) =>
+        object(old.previous[i]) && count(old.previous[i].reps) !== null ? { reps: count(old.previous[i].reps), kg: weight(old.previous[i].kg) } : null) : null;
+      session.assistance[slot] = old;
+    }
+    session.elapsedMs = Math.max(0, Number(session.elapsedMs) || 0);
+    session.runningSince = finite(session.runningSince) ? Number(session.runningSince) : null;
+    session.startedAt = finite(session.startedAt) ? Number(session.startedAt) : null;
+    return session;
+  }
+
+  function migrateState(raw) {
+    if (raw === null || raw === undefined) return clone(DEFAULT);
+    if (!validState(raw)) throw new TypeError('Invalid Krypteia backup');
+    const state = { ...clone(DEFAULT), ...clone(raw) };
+    state.version = VERSION;
+    state.program = PROGRAM;
+    state.cycle = Number(raw.cycle); state.wave = Number(raw.wave); state.liftIndex = Number(raw.liftIndex);
+    state.tm = Object.fromEntries(LIFTS.map(lift => [lift, Number(raw.tm[lift])]));
+    state.tmReviewed = raw.tmReviewed === true;
+    state.settings = normalizeSettings(raw.settings);
+    state.assistanceSelections = Object.fromEntries(LIFTS.map(lift => [lift, normalizeChoices(lift, raw.assistanceSelections?.[lift])]));
+    for (const session of Object.values(state.sessions)) normalizeSession(session);
+    state.legacy = raw.legacy ? clone(raw.legacy) : null;
+    return state;
+  }
+
+  function importLegacy(raw) {
+    if (!validLegacy(raw)) throw new TypeError('Invalid 531 backup');
+    const state = clone(DEFAULT);
+    state.tm = Object.fromEntries(LIFTS.map(lift => [lift, Number(raw.tm[lift])]));
+    state.legacy = clone(raw);
+    state.migrationNotice = '기존 TM과 531 기록을 보관했습니다. 크립테이아는 첫 훈련부터 시작합니다. 5회 반복에 맞는 TM을 확인해 주세요.';
+    return state;
+  }
+
+  function keyFor(state) { return `k1:${state.cycle}:${state.wave}:${state.liftIndex}`; }
+  function getSession(state, create = false) {
+    const key = keyFor(state), lift = (L.ORDER || LIFTS)[state.liftIndex];
+    if (!lift) return null;
     if (!state.sessions[key] && create) {
+      const choices = clone(state.assistanceSelections[lift] || defaultsFor(lift));
       state.sessions[key] = {
-        key, version: VERSION, block: state.block, day: lift, mode: state.mode,
-        cycle: state.cycle, week: state.week, tm: clone(state.tm),
-        checked: {}, actual: {}, choice: 'skip', pullupSets: [],
-        rir: '', condition: '보통', notes: '',
-        elapsedMs: 0, runningSince: null, startedAt: null, completedAt: null
+        key, version: VERSION, program: PROGRAM, cycle: state.cycle, wave: state.wave, liftIndex: state.liftIndex,
+        lift, tm: clone(state.tm), choices, barbell: {},
+        assistance: { a: blankAssistance(choices.a), b: blankAssistance(choices.b) },
+        startedAt: null, runningSince: null, elapsedMs: 0, completedAt: null, notes: '', condition: '보통'
       };
     }
     return state.sessions[key] || null;
   }
 
-  function migrateState(raw) {
-    if (!object(raw) || !object(raw.tm) || !object(raw.sessions) || !Array.isArray(raw.history)) return clone(DEFAULT);
-    const state = { ...clone(DEFAULT), ...clone(raw) };
-    const oldVersion = Number(raw.version) || 1;
-    state.version = VERSION;
-    state.block = positiveInt(raw.block, 1);
-    state.cycle = positiveInt(raw.cycle, 1);
-    state.week = [1, 2, 3, 4].includes(Number(raw.week)) ? Number(raw.week) : 1;
-    state.activeLift = LIFTS.includes(raw.activeLift) ? raw.activeLift : 'squat';
-    state.mode = MODES.includes(raw.mode) ? raw.mode : '351';
-    state.tm = { ...clone(DEFAULT.tm), ...clone(raw.tm) };
-    for (const lift of LIFTS) {
-      if (Number.isFinite(Number(state.tm[lift])) && Number(state.tm[lift]) > 0) state.tm[lift] = Number(state.tm[lift]);
-      else state.tm[lift] = DEFAULT.tm[lift];
+  function uniqueRecords(records) {
+    const map = new Map(); let anonymous = 0;
+    for (const record of records) {
+      if (!object(record)) continue;
+      map.set(record.key || record.id || `anonymous-${anonymous++}`, record);
     }
-    state.settings = { ...clone(DEFAULT.settings), ...(object(raw.settings) ? clone(raw.settings) : {}) };
-    state.settings.pullupTargets = { ...clone(DEFAULT.settings.pullupTargets), ...(object(raw.settings?.pullupTargets) ? clone(raw.settings.pullupTargets) : {}) };
-    for (const week of [1, 2, 3, 4]) {
-      state.settings.pullupTargets[week] = positiveInt(state.settings.pullupTargets[week], null);
-    }
-    state.sessions = clone(raw.sessions);
-    state.history = clone(raw.history);
+    return [...map.values()];
+  }
 
-    if (oldVersion < VERSION) {
-      if (!MODES.includes(raw.mode)) {
-        state.block = positiveInt(raw.block, 0) + 1;
-        state.cycle = 1;
-        state.week = 1;
-        state.activeLift = 'squat';
-        state.timer = null;
-        state.migrationNotice = '기존 기록과 TM을 유지하고 3/5/1의 새 사이클을 시작합니다. 설정에서 프로그램과 주차를 변경할 수 있습니다.';
-      } else {
-        for (const lift of LIFTS) {
-          const oldKey = `${state.cycle}.${state.week}.${lift}`;
-          const previous = raw.sessions[oldKey];
-          if (!object(previous) || (previous.mode && previous.mode !== state.mode)) continue;
-          const fresh = getSession(state, lift, true);
-          const retained = clone(previous);
-          const allowed = /^(empty|warm[0-2]|main[0-2])$/;
-          state.sessions[fresh.key] = {
-            ...fresh, ...retained,
-            key: fresh.key, version: VERSION, block: state.block, day: lift,
-            mode: state.mode, cycle: state.cycle, week: state.week,
-            tm: { ...clone(state.tm), ...(object(previous.tm) ? clone(previous.tm) : {}) },
-            actual: Object.fromEntries(Object.entries(previous.actual || {}).filter(([key]) => allowed.test(key))),
-            checked: Object.fromEntries(Object.entries(previous.checked || {}).filter(([key]) => allowed.test(key))),
-            choice: 'skip', pullupSets: [], legacySourceKey: oldKey
-          };
+  function lastAssistanceSets(state, exercise, excludeKey) {
+    const result = Array(SET_COUNT).fill(null), times = Array(SET_COUNT).fill(-Infinity);
+    const offer = (index, reps, kg, at) => {
+      if (count(reps) === null || !finite(at) || Number(at) < times[index]) return;
+      result[index] = { reps: count(reps), kg: weight(kg) }; times[index] = Number(at);
+    };
+    // Only exact pullup records can seed the new pullup choice. Other exercises are never inferred.
+    if (exercise === 'pullup' && validLegacy(state.legacy)) {
+      const old = state.legacy;
+      for (const row of uniqueRecords([...old.history, ...Object.values(old.sessions)])) {
+        if (!Array.isArray(row.pullupSets)) continue;
+        const fallback = time(row.completedAt, time(row.timestamp, time(row.startedAt, 0)));
+        for (let i = 0; i < SET_COUNT; i++) {
+          const at = row.pullupFormat === 'five-sets-v1' ? row.pullupRecordedAt?.[i] : fallback;
+          offer(i, row.pullupSets[i], null, at);
         }
-        state.activeLift = nextOpenLift(state);
-        state.migrationNotice = '기존 TM·운동 기록과 진행 중인 메인 세트를 유지했습니다. 새 보조운동은 다시 선택하세요.';
       }
     }
-
-    // Only normalize this model's records. Historical objects remain intact.
-    for (const [key, session] of Object.entries(state.sessions)) {
-      if (!object(session) || Number(session.version) !== VERSION || !key.startsWith('v6:')) continue;
-      session.checked = object(session.checked) ? session.checked : {};
-      session.actual = object(session.actual) ? session.actual : {};
-      session.pullupSets = reps(session.pullupSets);
-      session.elapsedMs = Math.max(0, Number(session.elapsedMs) || 0);
-      session.runningSince = session.runningSince === null || session.runningSince === undefined ? null : timestamp(session.runningSince);
-      if (!['skip', 'fsl', 'joker1', 'joker2', 'joker3'].includes(session.choice)) session.choice = 'skip';
+    for (const row of uniqueRecords([...state.history, ...Object.values(state.sessions)])) {
+      if (excludeKey && (row.key === excludeKey || row.id === excludeKey)) continue;
+      for (const slot of SLOTS) {
+        const entry = row.assistance?.[slot];
+        if (!object(entry) || entry.exercise !== exercise || !Array.isArray(entry.sets)) continue;
+        for (let i = 0; i < SET_COUNT; i++) {
+          const set = entry.sets[i];
+          if (object(set)) offer(i, set.reps, set.kg, set.recordedAt);
+        }
+      }
     }
-    return state;
+    return result;
+  }
+
+  function assistReference(state, session, slot) {
+    const entry = session?.assistance?.[slot];
+    if (!entry) return Array(SET_COUNT).fill(null);
+    return Array.isArray(entry.previous) ? clone(entry.previous) : lastAssistanceSets(state, entry.exercise, session.key);
+  }
+
+  function editableSet(session, slot, index) {
+    return object(session) && !done(session) && SLOTS.includes(slot) && Number.isInteger(index) && index >= 0 && index < SET_COUNT && object(session.assistance?.[slot]);
+  }
+
+  function setAssistanceDraft(state, session, slot, index, value) {
+    if (!editableSet(session, slot, index) || !object(value)) return false;
+    const reps = value.reps ?? '', kg = value.kg ?? '';
+    if ((reps !== '' && count(reps) === null) || (kg !== '' && weight(kg) === null)) return false;
+    const entry = session.assistance[slot];
+    if (!Array.isArray(entry.previous)) entry.previous = lastAssistanceSets(state, entry.exercise, session.key);
+    entry.drafts[index] = { reps: reps === '' ? '' : String(count(reps)), kg: kg === '' ? '' : String(weight(kg)) };
+    return true;
+  }
+
+  function recordAssistanceSet(state, session, slot, index, value, now = Date.now()) {
+    if (!editableSet(session, slot, index) || !object(value) || count(value.reps) === null) return false;
+    const entry = session.assistance[slot], exercise = exerciseById(entry.exercise);
+    if (!exercise) return false;
+    const kg = weight(value.kg);
+    if (!exercise.bodyweight && kg === null) return false;
+    if (value.kg !== undefined && value.kg !== null && value.kg !== '' && kg === null) return false;
+    if (!Array.isArray(entry.previous)) entry.previous = lastAssistanceSets(state, entry.exercise, session.key);
+    entry.sets[index] = { reps: count(value.reps), kg, recordedAt: time(now) };
+    entry.drafts[index] = { reps: String(count(value.reps)), kg: kg === null ? '' : String(kg) };
+    return true;
+  }
+
+  function setAssistanceChoice(state, session, slot, exercise) {
+    if (!object(session) || done(session) || !allowedExercise(session.lift, slot, exercise)) return false;
+    const entry = session.assistance?.[slot];
+    if (!entry || entry.sets.some(Boolean)) return false;
+    if (session.choices[slot === 'a' ? 'b' : 'a'] === exercise) return false;
+    session.choices[slot] = exercise;
+    session.assistance[slot] = blankAssistance(exercise);
+    state.assistanceSelections[session.lift][slot] = exercise;
+    return true;
   }
 
   function sessionDuration(session, now = Date.now()) {
     if (!session) return 0;
     const elapsed = Math.max(0, Number(session.elapsedMs) || 0);
-    return elapsed + (session.runningSince !== null && session.runningSince !== undefined
-      ? Math.max(0, timestamp(now) - Number(session.runningSince)) : 0);
+    return elapsed + (finite(session.runningSince) ? Math.max(0, time(now) - Number(session.runningSince)) : 0);
   }
-
   function pauseSession(session, now = Date.now()) {
-    if (!session) return;
-    if (session.runningSince !== null && session.runningSince !== undefined) {
-      session.elapsedMs = sessionDuration(session, now);
-      session.runningSince = null;
-    }
+    if (!object(session)) return;
+    if (finite(session.runningSince)) { session.elapsedMs = sessionDuration(session, now); session.runningSince = null; }
   }
-
   function startSession(state, session, now = Date.now()) {
-    if (!session || session.completedAt !== null && session.completedAt !== undefined) return;
-    const at = timestamp(now);
-    for (const other of Object.values(state.sessions)) {
-      if (other !== session && object(other)) pauseSession(other, at);
-    }
-    if (session.startedAt === null || session.startedAt === undefined) session.startedAt = at;
-    if (session.runningSince === null || session.runningSince === undefined) session.runningSince = at;
-  }
-
-  function weekCompleted(state) {
-    return LIFTS.filter(lift => {
-      const session = getSession(state, lift);
-      return session && session.completedAt !== null && session.completedAt !== undefined;
-    }).length;
-  }
-
-  function nextOpenLift(state) {
-    return LIFTS.find(lift => {
-      const session = getSession(state, lift);
-      return !session || session.completedAt === null || session.completedAt === undefined;
-    }) || LIFTS[0];
-  }
-
-  function weekPullups(state) {
-    let total = 0;
-    const seen = new Set();
-    for (const session of Object.values(state.sessions)) {
-      if (!object(session) || Number(session.version) !== VERSION ||
-          session.block !== state.block || session.mode !== state.mode ||
-          session.cycle !== state.cycle || session.week !== state.week ||
-          !LIFTS.includes(session.day) || seen.has(session.key)) continue;
-      seen.add(session.key);
-      total += reps(session.pullupSets).reduce((sum, value) => sum + value, 0);
-    }
-    const goal = positiveInt(state.settings.pullupTargets[state.week], null);
-    return { total, goal, remaining: goal === null ? null : Math.max(0, goal - total), done: goal !== null && total >= goal };
-  }
-
-  function pullupBest(state) {
-    const unique = new Map();
-    for (const row of [...state.history, ...Object.values(state.sessions)]) {
-      if (!object(row) || Number(row.version) !== VERSION || !Array.isArray(row.pullupSets)) continue;
-      const at = row.completedAt ?? row.timestamp;
-      if (at === undefined || at === null) continue;
-      const values = reps(row.pullupSets);
-      if (!values.length) continue;
-      const key = row.key || row.id;
-      if (!key) continue;
-      unique.set(key, { sets: values, at: Number(at) || 0 });
-    }
-    let maxSet = 0, maxSession = 0, lastSets = [], lastAt = -Infinity;
-    for (const record of unique.values()) {
-      maxSet = Math.max(maxSet, ...record.sets);
-      maxSession = Math.max(maxSession, record.sets.reduce((sum, value) => sum + value, 0));
-      if (record.at >= lastAt) { lastAt = record.at; lastSets = record.sets.slice(); }
-    }
-    return { maxSet, maxSession, lastSets };
-  }
-
-  function summaryFor(session) {
-    const load = Number(session.tm[session.day]);
-    const main = L.mainSets(session.mode, session.week, load);
-    const render = row => `${row.label}: ${L.nfmt(row.kg)}kg × ${session.actual[row.id] === undefined || session.actual[row.id] === '' ? '미기록' : session.actual[row.id] + '회'}`;
-    const details = main.map(render);
-    if (L.supplementalSets) details.push(...L.supplementalSets(session.mode, session.week, load, session.day, session.choice).map(render));
-    if (session.pullupSets.length) details.push(`풀업: ${session.pullupSets.join(' / ')}회 · 합계 ${session.pullupSets.reduce((sum, value) => sum + value, 0)}회`);
-    const last = main[main.length - 1];
-    const actual = session.actual[last.id];
-    return {
-      last: `${L.nfmt(last.kg)}kg × ${actual === undefined || actual === '' ? '미기록' : actual + '회'}`,
-      details: details.join('\n')
-    };
-  }
-
-  function finishSession(state, lift, now = Date.now()) {
-    const session = getSession(state, lift, true);
-    if (!session) return { session: null, advanced: false };
-    if (session.completedAt !== null && session.completedAt !== undefined) return { session, advanced: false };
-    const at = timestamp(now);
-    pauseSession(session, at);
-    session.completedAt = at;
-    session.pullupSets = reps(session.pullupSets);
-    session.summary = summaryFor(session);
-    const record = {
-      ...clone(session), id: session.key, timestamp: at,
-      date: new Date(at).toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Seoul' }),
-      durationMs: session.elapsedMs || 0
-    };
-    const existing = state.history.findIndex(row => row.id === session.key || row.key === session.key);
-    if (existing < 0) state.history.push(record);
-    else state.history[existing] = record;
-    state.timer = null;
-    const advanced = weekCompleted(state) === LIFTS.length;
-    if (advanced) advanceWeek(state, at);
-    else state.activeLift = nextOpenLift(state);
-    return { session, advanced };
-  }
-
-  function advanceWeek(state, now = Date.now()) {
-    for (const session of Object.values(state.sessions)) if (object(session)) pauseSession(session, now);
-    const next = L.cycleAfter(state.cycle, state.week, state.settings.deload, state.mode);
-    state.cycle = next.cycle;
-    state.week = next.week;
-    state.activeLift = 'squat';
-    state.timer = null;
-    if (next.newCycle && state.settings.autoTM) {
-      state.tm.squat += 5;
-      state.tm.dead += 5;
-      state.tm.bench += 2.5;
-      state.tm.press += 2.5;
-    }
-    return next;
-  }
-
-  function setMode(state, mode, now = Date.now()) {
-    if (!MODES.includes(mode) || state.mode === mode) return false;
-    for (const session of Object.values(state.sessions)) if (object(session)) pauseSession(session, now);
-    const blocks = Object.values(state.sessions).filter(object).map(session => positiveInt(session.block, 0));
-    state.block = Math.max(positiveInt(state.block, 1), ...blocks) + 1;
-    state.mode = mode;
-    state.cycle = 1;
-    state.week = 1;
-    state.activeLift = 'squat';
-    state.timer = null;
+    if (!object(session) || done(session)) return false;
+    const at = time(now);
+    for (const other of Object.values(state.sessions)) if (other !== session) pauseSession(other, at);
+    if (!finite(session.startedAt)) session.startedAt = at;
+    if (!finite(session.runningSince)) session.runningSince = at;
     return true;
   }
 
-  const api = { VERSION, DEFAULT, clone, migrateState, keyFor, getSession, sessionDuration, startSession, pauseSession,
-    weekCompleted, nextOpenLift, weekPullups, pullupBest, finishSession, advanceWeek, setMode };
+  function summaryFor(session) {
+    const plan = L.blocks(session.lift, session.wave, session.tm[session.lift]);
+    const details = plan.map(row => {
+      const actual = session.barbell[row.id];
+      return `${row.label || row.id}: ${row.kg}kg × ${actual?.done && count(actual.reps) !== null ? actual.reps + '회' : '미기록'}`;
+    });
+    for (const slot of SLOTS) {
+      const entry = session.assistance[slot];
+      const label = exerciseById(entry.exercise)?.label || entry.exercise;
+      details.push(`${label}: ${entry.sets.map(set => set ? `${set.kg === null ? '맨몸' : set.kg + 'kg'} × ${set.reps}회` : '미기록').join(' / ')}`);
+    }
+    const main = plan.filter(row => row.stage === 'main'), last = main[main.length - 1];
+    const actual = last && session.barbell[last.id];
+    return { last: last ? `${last.kg}kg × ${actual?.done && count(actual.reps) !== null ? actual.reps + '회' : '미기록'}` : '', details: details.join('\n') };
+  }
+
+  function finishSession(state, now = Date.now(), expectedKey) {
+    const session = getSession(state, false);
+    if (expectedKey && expectedKey !== keyFor(state)) return { session, advanced: false, newCycle: false, reason: 'stale-session' };
+    if (!session || !finite(session.startedAt)) return { session, advanced: false, newCycle: false, reason: 'not-started' };
+    if (done(session)) return { session, advanced: false, newCycle: false, reason: 'already-completed' };
+    const at = time(now);
+    pauseSession(session, at); session.completedAt = at; session.summary = summaryFor(session);
+    const record = { ...clone(session), id: session.key, timestamp: at,
+      date: new Date(at).toLocaleDateString('ko-KR', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Seoul' }), durationMs: session.elapsedMs };
+    const previous = state.history.findIndex(row => row.key === session.key || row.id === session.key);
+    if (previous === -1) state.history.push(record); else state.history[previous] = record;
+    const next = L.nextPosition({ cycle: state.cycle, wave: state.wave, liftIndex: state.liftIndex }, state.settings.deload);
+    state.cycle = next.cycle; state.wave = next.wave; state.liftIndex = next.liftIndex; state.timer = null;
+    if (next.newCycle && state.settings.autoTM) {
+      state.tm.squat += 5; state.tm.dead += 5; state.tm.bench += 2.5; state.tm.press += 2.5;
+    }
+    return { session, ...next, advanced: true };
+  }
+
+  const api = { VERSION, PROGRAM, SET_COUNT, LIFTS, SLOTS, DEFAULT, clone, validState, validLegacy, validSession, validTimer, migrateState, importLegacy,
+    keyFor, getSession, lastAssistanceSets, assistReference, setAssistanceDraft, recordAssistanceSet, setAssistanceChoice,
+    sessionDuration, startSession, pauseSession, summaryFor, finishSession };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  global.TrainModel = api;
+  global.KrypteiaModel = api;
 })(typeof window !== 'undefined' ? window : globalThis);

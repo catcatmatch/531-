@@ -1,135 +1,129 @@
-/* Run without dependencies: node logic.test.js */
+'use strict';
+const test = require('node:test');
 const assert = require('node:assert/strict');
 const L = require('./logic.js');
-let count = 0;
-const test = (label, fn) => { fn(); count++; console.log('✓ ' + label); };
-const loads = rows => rows.map(row => row.kg);
-const reps = rows => rows.map(row => row.reps);
 
-test('both active programs have exactly four lift sessions, no rest or conditioning slots', () => {
-  for (const mode of ['531', '351']) {
-    const days = L.daysForMode(mode);
-    assert.deepEqual(days.map(day => day.id), ['squat', 'bench', 'dead', 'press']);
-    assert.ok(days.every(day => day.kind === 'lift'));
-  }
-  assert.ok(!JSON.stringify(L.DAYS).match(/요일|awesome|carry|tgu/));
+test('the two-day rotation covers four different main lifts over two weeks', () => {
+  assert.deepEqual(L.ORDER, ['squat', 'bench', 'dead', 'press']);
+  assert.deepEqual(L.ORDER.map((_, index) => L.calendarWeek(1, index)), [1, 1, 2, 2]);
+  assert.deepEqual(L.ORDER.map((_, index) => L.calendarWeek(3, index)), [5, 5, 6, 6]);
 });
 
-test('archived session IDs still have readable labels without entering the active schedule', () => {
-  assert.equal(L.dayById('tgu').label, '터키시 겟업 (이전 기록)');
-  assert.equal(L.dayById('awesome-wed').label, '데드리프트 + OHP');
-  assert.equal(L.modeLabel('awesome'), '1000% Awesome (이전 기록)');
+test('5s PRO has five repetitions at every percentage and no PR set', () => {
+  const expected = [[.65, .75, .85], [.7, .8, .9], [.75, .85, .95]];
+  expected.forEach((pcts, index) => {
+    const plan = L.scheme(index + 1);
+    assert.deepEqual(plan.pcts, pcts);
+    assert.deepEqual(plan.reps, [5, 5, 5]);
+    assert.equal(plan.deload, false);
+    assert.ok(L.mainSets(index + 1, 100).every(row => row.reps === 5 && row.pr === false));
+  });
 });
 
-test('531 orders fives, threes, 531 with a PR on the third set in each training week', () => {
-  assert.deepEqual(L.scheme('531', 1).pcts, [.65, .75, .85]);
-  assert.deepEqual(L.scheme('531', 2).pcts, [.7, .8, .9]);
-  assert.deepEqual(L.scheme('531', 3).pcts, [.75, .85, .95]);
-  assert.deepEqual(reps(L.mainSets('531', 1, 100)), [5, 5, 5]);
-  assert.deepEqual(reps(L.mainSets('531', 2, 100)), [3, 3, 3]);
-  assert.deepEqual(reps(L.mainSets('531', 3, 100)), [5, 3, 1]);
-  for (let week = 1; week <= 3; week++) {
-    assert.deepEqual(L.mainSets('531', week, 100).map(row => row.pr), [false, false, true]);
+test('every regular session has two preparation, three main and five FSL sets', () => {
+  for (const lift of L.ORDER) for (const wave of [1, 2, 3]) {
+    const rows = L.blocks(lift, wave, L.LIFTS[lift].defaultTM);
+    assert.equal(rows.length, 10);
+    assert.equal(new Set(rows.map(row => row.id)).size, 10);
+    assert.equal(rows.filter(row => row.stage === 'warm').length, 2);
+    assert.equal(rows.filter(row => row.stage === 'main').length, 3);
+    assert.equal(rows.filter(row => row.stage === 'fsl').length, 5);
+    assert.ok(rows.every(row => row.reps === 5 && !row.pr));
   }
 });
 
-test('351 week two is strictly five reps, with no plus set or Joker', () => {
-  assert.deepEqual(L.scheme('351', 1).pcts, [.7, .8, .9]);
-  assert.deepEqual(reps(L.mainSets('351', 1, 127.5)), [3, 3, 3]);
-  const week2 = L.mainSets('351', 2, 127.5);
-  assert.deepEqual(loads(week2), [82.5, 95, 107.5]);
-  assert.deepEqual(reps(week2), [5, 5, 5]);
-  assert.ok(week2.every(row => !row.pr));
-  assert.deepEqual(L.jokerSets('351', 2, 127.5, 3), []);
+test('alternating assistance gives exactly five distinct set positions per movement', () => {
+  const rows = L.blocks('squat', 1, 127.5);
+  assert.deepEqual(rows.map(row => row.assistSlot), ['a', 'b', 'a', 'b', 'a', 'b', 'a', 'b', 'a', 'b']);
+  for (const slot of ['a', 'b']) assert.deepEqual(rows.filter(row => row.assistSlot === slot).map(row => row.assistIndex), [0, 1, 2, 3, 4]);
 });
 
-test('deload is 40/50/60 percent, five reps and no PR or Joker', () => {
-  for (const mode of ['531', '351']) {
-    assert.deepEqual(L.scheme(mode, 4).pcts, [.4, .5, .6]);
-    assert.deepEqual(reps(L.mainSets(mode, 4, 100)), [5, 5, 5]);
-    assert.ok(L.mainSets(mode, 4, 100).every(row => !row.pr));
-    assert.deepEqual(L.jokerSets(mode, 4, 100, 3), []);
+test('FSL is five by five for upper and lower body and uses the first main load', () => {
+  for (const lift of L.ORDER) for (const wave of [1, 2, 3]) {
+    const tm = L.LIFTS[lift].defaultTM;
+    const first = L.mainSets(wave, tm)[0];
+    const fsl = L.fslSets(wave, tm);
+    assert.equal(fsl.length, 5);
+    assert.ok(fsl.every(row => row.kg === first.kg && row.pct === first.pct && row.reps === 5));
   }
 });
 
-test('confirmed TM percentages produce the expected main-set loads for all four lifts', () => {
-  const expected = { squat: [90, 102.5, 115], bench: [57.5, 65, 75], dead: [95, 107.5, 122.5], press: [37.5, 42.5, 47.5] };
-  for (const [lift, values] of Object.entries(expected)) {
-    assert.deepEqual(loads(L.mainSets('351', 1, L.LIFTS[lift].defaultTM)), values);
+test('warmup and main load rounding matches 2.5kg plates, including half steps', () => {
+  assert.equal(L.roundLoad(81.25), 82.5);
+  assert.equal(L.roundLoad(127.5 * .9), 115);
+  assert.equal(L.roundLoad(-10), 0);
+  assert.equal(L.roundLoad(NaN), 0);
+  assert.deepEqual(L.warmup(127.5).map(row => row.kg), [50, 65]);
+  assert.deepEqual(L.mainSets(1, 82.5).map(row => row.kg), [52.5, 62.5, 70]);
+  assert.ok(L.warmup(20).every(row => row.kg >= 20));
+});
+
+test('default rests are explicit app settings and no separate Joker block exists', () => {
+  const rows = L.blocks('bench', 2, 82.5);
+  assert.ok(rows.filter(row => row.stage === 'warm').every(row => row.rest === 60));
+  assert.ok(rows.filter(row => row.stage !== 'warm').every(row => row.rest === 180));
+  assert.ok(rows.every(row => !row.id.includes('joker')));
+  assert.equal(typeof L.IMPLEMENTATION_NOTES.rest, 'string');
+});
+
+test('squat and deadlift permit push and pull assistance, upper days two lower movements', () => {
+  for (const lift of ['squat', 'dead']) {
+    assert.ok(L.optionsFor(lift, 'a').every(exercise => exercise.category === 'push'));
+    assert.ok(L.optionsFor(lift, 'b').every(exercise => exercise.category === 'pull'));
   }
-  assert.deepEqual(loads(L.mainSets('351', 1, 65)), [45, 52.5, 57.5]);
-});
-
-test('Joker adds 7.5 TM percentage points each set: 90 → 97.5 / 105 / 112.5', () => {
-  const rows = L.jokerSets('351', 1, 100, 3);
-  assert.deepEqual(rows.map(row => row.pct), [.975, 1.05, 1.125]);
-  assert.deepEqual(rows.map(row => row.exactKg), [97.5, 105, 112.5]);
-  assert.deepEqual(loads(rows), [97.5, 105, 112.5]);
-  assert.deepEqual(reps(rows), [1, 1, 1]);
-  assert.ok(rows.every(row => row.rest === 180));
-});
-
-test('Joker bases each load on original TM, not the rounded PR load or previous Joker', () => {
-  const rows = L.jokerSets('351', 1, 127.5, 3);
-  assert.deepEqual(rows.map(row => row.exactKg), [124.3125, 133.875, 143.4375]);
-  assert.deepEqual(loads(rows), [125, 135, 142.5]);
-  assert.deepEqual(loads(L.jokerSets('351', 1, 82.5, 3)), [80, 87.5, 92.5]);
-  assert.deepEqual(loads(L.jokerSets('351', 1, 135, 3)), [132.5, 142.5, 152.5]);
-  assert.deepEqual(loads(L.jokerSets('351', 1, 52.5, 3)), [50, 55, 60]);
-});
-
-test('other PR weeks use their own starting percentage and Joker count is bounded at three', () => {
-  assert.deepEqual(L.jokerSets('531', 1, 100, 3).map(row => row.pct), [.925, 1, 1.075]);
-  assert.deepEqual(L.jokerSets('531', 3, 100, 3).map(row => row.pct), [1.025, 1.1, 1.175]);
-  assert.equal(L.jokerSets('351', 1, 100, 99).length, 3);
-  assert.equal(L.jokerSets('351', 1, 100, 0).length, 0);
-  assert.equal(L.jokerSets('351', 1, 100, -1).length, 0);
-});
-
-test('FSL uses the first main-set load, 5×8 upper / 5×4 lower, all with three-minute rest', () => {
-  for (const mode of ['531', '351']) for (let week = 1; week <= 4; week++) {
-    for (const [lift, info] of Object.entries(L.LIFTS)) {
-      const rows = L.fslSets(mode, week, info.defaultTM, lift);
-      assert.equal(rows.length, 5);
-      const target = lift === 'bench' || lift === 'press' ? 8 : 4;
-      assert.ok(rows.every(row => row.reps === target && row.rest === 180));
-      assert.ok(rows.every(row => row.kg === L.mainSets(mode, week, info.defaultTM)[0].kg));
-    }
+  for (const lift of ['bench', 'press']) for (const slot of ['a', 'b']) {
+    assert.ok(L.optionsFor(lift, slot).every(exercise => exercise.category === 'lower'));
   }
-});
-
-test('supplemental selection returns just the chosen option, invalid options yield no sets', () => {
-  for (const [choice, expected] of [['skip', 0], ['joker1', 1], ['joker2', 2], ['joker3', 3], ['fsl', 5], ['joker4', 0], ['joker3,fsl', 0]]) {
-    const rows = L.supplementalSets('351', 1, 127.5, 'squat', choice);
-    assert.equal(rows.length, expected);
-    if (choice.startsWith('joker') && expected) assert.ok(rows.every(row => row.id.startsWith('joker')));
-    if (choice === 'fsl') assert.ok(rows.every(row => row.id.startsWith('fsl')));
+  for (const lift of L.ORDER) for (const slot of ['a', 'b']) {
+    assert.ok(L.optionsFor(lift, slot).some(exercise => exercise.id === L.defaultExercises(lift)[slot]));
   }
+  assert.deepEqual(L.optionsFor('unknown', 'a'), []);
+  assert.deepEqual(L.optionsFor('squat', 'c'), []);
+  assert.deepEqual(L.blocks('unknown', 1, 100), []);
 });
 
-test('2.5kg plate rounding is consistent and warmups retain one-minute rests', () => {
-  assert.equal(L.roundLoad(56.25), 57.5);
-  assert.equal(L.roundLoad(143.4375), 142.5);
-  assert.equal(L.roundLoad(0), 0);
-  assert.deepEqual(loads(L.warmup('bench', 82.5)), [20, 32.5, 42.5, 50]);
-  assert.deepEqual(loads(L.warmup('squat', 127.5)), [20, 50, 65, 77.5]);
-  assert.deepEqual(loads(L.warmup('dead', 135)), [55, 67.5, 80]);
-  assert.ok(L.warmup('press', 52.5).every(row => row.rest === 60 && row.kg >= 20));
+test('bodyweight, one-dumbbell, per-hand and unilateral units are unambiguous', () => {
+  assert.equal(L.exerciseById('pullup').bodyweight, true);
+  assert.equal(L.exerciseById('goblet-squat').weightLabel, '덤벨 한 개 kg');
+  assert.equal(L.exerciseById('db-rdl').weightLabel, '덤벨 한 손당 kg');
+  assert.equal(L.exerciseById('db-row').unilateral, true);
+  assert.equal(L.exerciseById('split-squat').unilateral, true);
+  assert.equal(new Set(L.EXERCISES.map(exercise => exercise.id)).size, L.EXERCISES.length);
 });
 
-test('cycle advancement respects optional deload', () => {
-  assert.deepEqual(L.cycleAfter(2, 1, true), { cycle: 2, week: 2, newCycle: false });
-  assert.deepEqual(L.cycleAfter(2, 3, true), { cycle: 2, week: 4, newCycle: false });
-  assert.deepEqual(L.cycleAfter(2, 4, true), { cycle: 3, week: 1, newCycle: true });
-  assert.deepEqual(L.cycleAfter(2, 3, false), { cycle: 3, week: 1, newCycle: true });
+test('four consecutive sessions advance one wave and twelve start the next cycle', () => {
+  let position = { cycle: 1, wave: 1, liftIndex: 0 };
+  const visits = [];
+  for (let i = 0; i < 12; i++) {
+    visits.push(`${position.wave}:${L.ORDER[position.liftIndex]}`);
+    position = L.nextPosition(position, false);
+    if (i === 3) assert.deepEqual(position, { cycle: 1, wave: 2, liftIndex: 0, newCycle: false });
+  }
+  assert.equal(new Set(visits).size, 12);
+  assert.deepEqual(position, { cycle: 2, wave: 1, liftIndex: 0, newCycle: true });
 });
 
-test('tabata phases retain elapsed-time behavior without an extra final rest', () => {
-  const phases = L.buildTabata(20, 10, 8, 1, 60);
-  assert.equal(phases.reduce((sum, phase) => sum + phase.seconds, 0), 235);
-  assert.equal(L.getPhase(phases, 0).kind, 'prep');
-  assert.equal(L.getPhase(phases, 5).kind, 'work');
-  assert.equal(L.getPhase(phases, 25).kind, 'rest');
-  assert.equal(L.getPhase(phases, 235).kind, 'done');
+test('optional deload adds one four-session wave without FSL or assistance', () => {
+  const afterThirdWave = L.nextPosition({ cycle: 2, wave: 3, liftIndex: 3 }, true);
+  assert.deepEqual(afterThirdWave, { cycle: 2, wave: 4, liftIndex: 0, newCycle: false });
+  assert.equal(L.calendarWeek(4, 3), 8);
+  for (const lift of L.ORDER) {
+    const rows = L.blocks(lift, 4, 100);
+    assert.deepEqual(rows.map(row => row.kg), [40, 50, 60]);
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every(row => row.assistSlot === null && row.assistIndex === null));
+    assert.deepEqual(L.fslSets(4, 100), []);
+  }
+  assert.deepEqual(L.nextPosition({ cycle: 2, wave: 4, liftIndex: 3 }, true), { cycle: 3, wave: 1, liftIndex: 0, newCycle: true });
 });
-console.log(`PASS: ${count} groups`);
+
+test('returned plans and defaults cannot mutate the next generated plan', () => {
+  const first = L.scheme(1);
+  first.pcts[0] = 0;
+  first.reps[0] = 999;
+  assert.equal(L.scheme(1).pcts[0], .65);
+  assert.equal(L.scheme(1).reps[0], 5);
+  const defaults = L.defaultExercises('squat');
+  defaults.a = 'dips';
+  assert.equal(L.defaultExercises('squat').a, 'incline-pushup');
+});
