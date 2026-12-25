@@ -1,13 +1,14 @@
-/* KRY PTEIA TRAIN — browser-independent program calculations.
- * Core split and set counts: Jim Wendler, "Krypteia - 2 Days/Week".
- * The two warm-up percentages, wave calendar, deload and rest defaults are
- * explicit app choices; this is not the complete Forever multi-phase program.
- * All barbell loads include the bar. Dumbbell units belong to each exercise.
+/* 1000% AWESOME — program calculations, independent of browser storage/UI.
+ * Source: the user's copy of Jim Wendler, 5/3/1 Forever, printed pp. 74–77,
+ * with programming and 7th Week guidance on pp. 17 and 19–23.
+ * See PROGRAM_NOTES.md for the distinction between source rules and app choices.
+ * Barbell kilograms include the bar. No function changes a training max.
  */
 (function (global) {
   'use strict';
 
   const LOAD_STEP = 2.5;
+  const BAR_WEIGHT = 20;
   const ASSISTANCE_SET_COUNT = 5;
   const ORDER = Object.freeze(['squat', 'bench', 'dead', 'press']);
   const LIFTS = Object.freeze({
@@ -16,109 +17,239 @@
     dead: Object.freeze({ label: '데드리프트', short: 'DL', defaultTM: 135, region: 'lower' }),
     press: Object.freeze({ label: '오버헤드 프레스', short: 'OHP', defaultTM: 65, region: 'upper' })
   });
+
+  function exercise(id, label, category, options = {}) {
+    const bodyweight = options.bodyweight !== false;
+    const unilateral = options.unilateral === true;
+    return Object.freeze({
+      id, label, name: label, category, slot: category,
+      bodyweight, weighted: !bodyweight,
+      unit: bodyweight ? 'bodyweight' : 'kg',
+      weightMode: bodyweight ? 'none' : 'load',
+      weightLabel: bodyweight ? '맨몸' : '중량 kg',
+      unilateral, repMultiplier: unilateral ? 2 : 1,
+      countNote: unilateral ? '양쪽을 수행한 뒤 한쪽 횟수를 기록합니다.' : '실제로 수행한 횟수를 기록합니다.',
+      defaultReps: 5,
+      ...options
+    });
+  }
+
   const EXERCISES = Object.freeze([
-    { id: 'incline-pushup', label: '높은 지지대 푸시업', category: 'push', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '흔들리지 않는 지지대를 사용하고 높이로 난이도를 조절하세요.' },
-    { id: 'pushup', label: '푸시업', category: 'push', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '몸통을 곧게 유지하고 같은 깊이로 반복하세요.' },
-    { id: 'db-bench', label: '덤벨 벤치프레스', category: 'push', bodyweight: false, unilateral: false, weightLabel: '덤벨 한 손당 kg', defaultReps: 10, tip: '표시 중량은 덤벨 하나의 무게입니다. 두 개의 합계가 아닙니다.' },
-    { id: 'db-incline', label: '인클라인 덤벨 프레스', category: 'push', bodyweight: false, unilateral: false, weightLabel: '덤벨 한 손당 kg', defaultReps: 10, tip: '가벼운 중량부터 시작하고 어깨가 편안한 범위로 수행하세요.' },
-    { id: 'dips', label: '딥스', category: 'push', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '동작을 안정적으로 제어할 수 있을 때 선택하세요. 어려우면 푸시업을 선택하세요.' },
-    { id: 'inverted-row', label: '인버티드 로우', category: 'pull', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '바의 높이와 발 위치로 난이도를 조절하세요. 몸통을 곧게 유지하세요.' },
-    { id: 'pullup', label: '풀업', category: 'pull', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '목표 10회는 조절할 수 있습니다. 실제 수행 횟수를 기록하고 자세가 흐트러지기 전에 마치세요.' },
-    { id: 'chinup', label: '친업', category: 'pull', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '손바닥이 몸을 향하는 그립으로 수행합니다. 가능한 실제 횟수를 기록하세요.' },
-    { id: 'db-row', label: '원암 덤벨 로우', category: 'pull', bodyweight: false, unilateral: true, weightLabel: '덤벨 한 개 kg', defaultReps: 10, tip: '횟수는 한쪽 기준입니다. 양쪽을 수행한 뒤 한 세트로 기록하세요.' },
-    { id: 'lat-pulldown', label: '랫풀다운', category: 'pull', bodyweight: false, unilateral: false, weightLabel: '머신 표시 kg', defaultReps: 10, tip: '같은 머신과 설정을 사용해야 지난 중량과 비교하기 쉽습니다.' },
-    { id: 'goblet-squat', label: '고블릿 스쿼트', category: 'lower', bodyweight: false, unilateral: false, weightLabel: '덤벨 한 개 kg', defaultReps: 10, tip: '덤벨 하나를 가슴 앞에 들고 수행하세요. 표시 중량은 그 덤벨 하나의 무게입니다.' },
-    { id: 'db-rdl', label: '덤벨 루마니안 데드리프트', category: 'lower', bodyweight: false, unilateral: false, weightLabel: '덤벨 한 손당 kg', defaultReps: 10, tip: '덤벨 하나의 중량을 입력하세요. 무릎을 약간 굽히고 엉덩이를 뒤로 보내며 제어합니다.' },
-    { id: 'split-squat', label: '스플릿 스쿼트', category: 'lower', bodyweight: true, unilateral: true, weightLabel: '맨몸', defaultReps: 10, tip: '횟수는 한쪽 기준입니다. 필요하면 지지대를 잡고 양쪽을 수행하세요.' },
-    { id: 'stepup', label: '스텝업', category: 'lower', bodyweight: true, unilateral: true, weightLabel: '맨몸', defaultReps: 10, tip: '흔들리지 않는 낮은 발판부터 시작하세요. 양쪽 수행 후 한쪽 횟수를 기록합니다.' },
-    { id: 'bodyweight-squat', label: '맨몸 스쿼트', category: 'lower', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '동작을 제어하고 편안한 깊이에서 반복하세요.' },
-    { id: 'back-raise', label: '백 익스텐션', category: 'lower', bodyweight: true, unilateral: false, weightLabel: '맨몸', defaultReps: 10, tip: '몸통을 과하게 젖히지 말고 엉덩이와 몸통을 제어하세요.' }
-  ].map(Object.freeze));
-  const SOURCE_URL = 'https://www.jimwendler.com/blogs/jimwendler-com/krypteia-2-days-week';
-  const IMPLEMENTATION_NOTES = Object.freeze({
-    warmup: '앱 준비세트는 TM 40%와 50%로 정했습니다. 필요하면 그 전에 빈 봉 등 추가 준비를 하세요.',
-    wave: '네 종목을 모두 마치면 다음 파동으로 이동합니다. 주 2회 기준 3파동은 12회·약 6주입니다.',
-    deload: '선택 디로드는 네 종목의 40/50/60% 5회 세트만 수행하는 앱 운영 설정입니다. 기본값은 꺼짐입니다.',
-    rest: '휴식 기본값은 워밍업 1분, 메인·FSL 3분입니다. 공식 프로그램의 고정 휴식 규정으로 제시하지 않습니다.'
-  });
+    exercise('incline-pushup', '높은 지지대 푸시업', 'push', {
+      tip: '안정된 지지대를 사용하고 높이로 난이도를 조절하세요.'
+    }),
+    exercise('pushup', '푸시업', 'push', {
+      tip: '몸통을 곧게 유지하고 일정한 깊이로 반복하세요.'
+    }),
+    exercise('dips', '딥스', 'push', {
+      tip: '어깨가 편안하고 동작을 제어할 수 있을 때 선택하세요.'
+    }),
+    exercise('db-bench', '덤벨 벤치프레스', 'push', {
+      bodyweight: false, unit: 'kg-per-hand', weightLabel: '덤벨 한 손당 kg',
+      tip: '덤벨 하나의 중량을 기록합니다. 양손 합계가 아닙니다.'
+    }),
+    exercise('db-incline', '인클라인 덤벨 프레스', 'push', {
+      bodyweight: false, unit: 'kg-per-hand', weightLabel: '덤벨 한 손당 kg',
+      tip: '덤벨 하나의 중량을 기록하고 제어 가능한 범위로 수행하세요.'
+    }),
+    exercise('triceps-pushdown', '트라이셉스 푸시다운', 'push', {
+      bodyweight: false, unit: 'machine-kg', weightLabel: '머신 표시 kg',
+      tip: '같은 머신과 손잡이를 사용하면 지난 기록과 비교하기 쉽습니다.'
+    }),
+    exercise('inverted-row', '인버티드 로우', 'pull', {
+      tip: '바의 높이와 발 위치로 난이도를 조절하세요.'
+    }),
+    exercise('pullup', '풀업', 'pull', {
+      defaultReps: 1, tip: '가능한 실제 횟수를 기록하고 자세가 무너지기 전에 마치세요.'
+    }),
+    exercise('chinup', '친업', 'pull', {
+      defaultReps: 1, tip: '손바닥이 몸을 향하는 그립으로 수행하세요.'
+    }),
+    exercise('db-row', '원암 덤벨 로우', 'pull', {
+      bodyweight: false, unilateral: true, unit: 'kg-single-dumbbell',
+      weightLabel: '덤벨 한 개 kg',
+      tip: '양쪽을 수행하고 한쪽 횟수와 덤벨 하나의 무게를 기록하세요.'
+    }),
+    exercise('lat-pulldown', '랫풀다운', 'pull', {
+      bodyweight: false, unit: 'machine-kg', weightLabel: '머신 표시 kg',
+      tip: '머신의 표시 중량을 기록하세요. 풀업의 보조 중량과는 다른 값입니다.'
+    }),
+    exercise('face-pull', '페이스 풀', 'pull', {
+      bodyweight: false, unit: 'machine-kg', weightLabel: '머신 표시 kg',
+      tip: '가벼운 저항으로 몸통과 어깨를 제어하세요.'
+    }),
+    exercise('deadbug', '데드버그', 'core', {
+      unilateral: true,
+      tip: '좌우를 모두 수행하고 한쪽 횟수를 기록하세요. 허리가 과하게 들리지 않는 범위로 움직입니다.'
+    }),
+    exercise('hanging-knee-raise', '행잉 니레이즈', 'core', {
+      tip: '반동을 줄이고 무릎을 천천히 올리세요.'
+    }),
+    exercise('hanging-leg-raise', '행잉 레그레이즈', 'core', {
+      tip: '몸통이 흔들리지 않는 범위까지만 다리를 올리세요.'
+    }),
+    exercise('reverse-crunch', '리버스 크런치', 'core', {
+      tip: '반동 없이 골반을 가볍게 말아 올리세요.'
+    }),
+    exercise('ab-wheel', '앱 휠 롤아웃', 'core', {
+      tip: '무릎을 대고 시작해 몸통을 제어할 수 있는 거리까지만 뻗으세요.'
+    }),
+    exercise('split-squat', '스플릿 스쿼트', 'core', {
+      unilateral: true,
+      tip: '양쪽을 수행하고 한쪽 횟수를 기록하세요. 필요하면 지지대를 잡습니다.'
+    }),
+    exercise('stepup', '스텝업', 'core', {
+      unilateral: true,
+      tip: '흔들리지 않는 낮은 발판을 사용하고 양쪽을 수행하세요.'
+    })
+  ]);
 
-  const nfmt = value => Number.isInteger(Number(value)) ? String(Number(value)) : Number(value).toFixed(1);
-  const numberOr = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
-  const integer = (value, fallback) => Number.isSafeInteger(Number(value)) ? Number(value) : fallback;
-  const waveNumber = wave => Math.min(4, Math.max(1, integer(wave, 1)));
-  const roundLoad = value => {
-    const weight = Number(value);
-    return Number.isFinite(weight) ? Math.max(0, Math.round((weight + 1e-9) / LOAD_STEP) * LOAD_STEP) : 0;
-  };
-  const exerciseById = id => EXERCISES.find(exercise => exercise.id === id) || null;
-
-  function optionsFor(lift, slot) {
-    if (!ORDER.includes(lift) || !['a', 'b'].includes(slot)) return [];
-    const category = LIFTS[lift].region === 'upper' ? 'lower' : slot === 'a' ? 'push' : 'pull';
-    return EXERCISES.filter(exercise => exercise.category === category);
+  function finiteNumber(value, fallback) {
+    if (value === '' || value === null || value === undefined) return fallback;
+    const number = Number(value);
+    return Number.isFinite(number) ? number : fallback;
   }
 
-  function defaultExercises(lift) {
-    if (!ORDER.includes(lift)) return null;
-    return LIFTS[lift].region === 'lower'
-      ? { a: 'incline-pushup', b: 'inverted-row' }
-      : { a: 'goblet-squat', b: 'db-rdl' };
+  function boundedInteger(value, minimum, maximum, fallback) {
+    const number = finiteNumber(value, fallback);
+    return Number.isSafeInteger(number) ? Math.min(maximum, Math.max(minimum, number)) : fallback;
   }
 
-  function scheme(wave) {
-    const w = waveNumber(wave);
-    const pcts = w === 1 ? [.65, .75, .85] : w === 2 ? [.7, .8, .9] : w === 3 ? [.75, .85, .95] : [.4, .5, .6];
-    return { label: w === 4 ? '디로드' : `5’s PRO · ${w}파동`, pcts, reps: [5, 5, 5], deload: w === 4 };
+  const weekNumber = value => boundedInteger(value, 1, 11, 1);
+  const dayNumber = value => boundedInteger(value, 0, 2, 0);
+
+  function nfmt(value) {
+    const number = finiteNumber(value, NaN);
+    if (!Number.isFinite(number)) return '—';
+    return Number.isInteger(number) ? String(number) : number.toFixed(1);
   }
 
-  function barbellRow(id, label, stage, pct, reps, tm, rest) {
-    const exactKg = Number((Math.max(0, numberOr(tm, 0)) * pct).toFixed(6));
-    return { id, label, stage, pct, exactKg, kg: Math.max(20, roundLoad(exactKg)), reps, rest, pr: false };
+  function roundLoad(value) {
+    const number = finiteNumber(value, 0);
+    return Math.max(0, Math.round((number + 1e-9) / LOAD_STEP) * LOAD_STEP);
   }
 
-  function warmup(tm) {
-    return [.4, .5].map((pct, index) => barbellRow(`warm${index}`, `준비 ${index + 1} · ${nfmt(pct * 100)}%`, 'warm', pct, 5, tm, 60));
+  function exerciseById(id) {
+    return EXERCISES.find(item => item.id === id) || null;
   }
 
-  function mainSets(wave, tm) {
-    const plan = scheme(wave);
-    return plan.pcts.map((pct, index) => barbellRow(`main${index}`, `${plan.deload ? '디로드' : '메인'} ${index + 1} · ${nfmt(pct * 100)}%`, 'main', pct, 5, tm, plan.deload ? 60 : 180));
+  function optionsFor(slot) {
+    return EXERCISES.filter(item => item.category === slot);
   }
 
-  function fslSets(wave, tm) {
-    const plan = scheme(wave);
-    if (plan.deload) return [];
-    return Array.from({ length: 5 }, (_, index) => barbellRow(`fsl${index}`, `FSL ${index + 1}/5 · ${nfmt(plan.pcts[0] * 100)}%`, 'fsl', plan.pcts[0], 5, tm, 180));
+  function defaultExercises(_dayIndex) {
+    return { push: 'incline-pushup', pull: 'inverted-row', core: 'deadbug' };
   }
 
-  function blocks(lift, wave, tm) {
-    if (!ORDER.includes(lift)) return [];
-    const deload = scheme(wave).deload;
-    const rows = deload ? mainSets(wave, tm) : [...warmup(tm), ...mainSets(wave, tm), ...fslSets(wave, tm)];
-    return rows.map((row, index) => ({
-      ...row,
-      number: index + 1,
-      assistSlot: deload ? null : index % 2 === 0 ? 'a' : 'b',
-      assistIndex: deload ? null : Math.floor(index / 2)
-    }));
+  function phaseInfo(week) {
+    const w = weekNumber(week);
+    if (w <= 6) {
+      const leaderIndex = w <= 3 ? 1 : 2;
+      const cycleWeek = ((w - 1) % 3) + 1;
+      return { kind: 'leader', label: `리더 ${leaderIndex} · ${cycleWeek}주차`, cycleWeek,
+        leaderIndex, assistMin: 25, assistMax: 50, prepReps: 10 };
+    }
+    if (w === 7) return { kind: 'deload', label: '디로드', cycleWeek: null,
+      leaderIndex: null, assistMin: 25, assistMax: 50, prepReps: 10 };
+    if (w <= 10) return { kind: 'anchor', label: `앵커 · ${w - 7}주차`, cycleWeek: w - 7,
+      leaderIndex: null, assistMin: 50, assistMax: 100, prepReps: 20 };
+    return { kind: 'test', label: 'TM 확인', cycleWeek: null,
+      leaderIndex: null, assistMin: 25, assistMax: 50, prepReps: 10 };
   }
 
-  function nextPosition(position, deload = false) {
-    const cycle = Math.max(1, integer(position?.cycle, 1));
-    const wave = waveNumber(position?.wave);
-    const liftIndex = Math.min(3, Math.max(0, integer(position?.liftIndex, 0)));
-    if (liftIndex < 3) return { cycle, wave, liftIndex: liftIndex + 1, newCycle: false };
-    if (wave < (deload ? 4 : 3)) return { cycle, wave: wave + 1, liftIndex: 0, newCycle: false };
-    return { cycle: cycle + 1, wave: 1, liftIndex: 0, newCycle: true };
+  // `week` is the full block week (1–11), not an elapsed calendar date.
+  function scheme(mode = '351', week = 1) {
+    const phase = phaseInfo(week);
+    if (phase.kind === 'deload') return { label: '7th Week · 디로드', name: '7th Week · 디로드',
+      kind: phase.kind, pcts: [.7, .8, .9, 1], reps: [5, 3, 1, 1], pr: false };
+    if (phase.kind === 'test') return { label: '7th Week · TM 확인', name: '7th Week · TM 확인',
+      kind: phase.kind, pcts: [.7, .8, .9, 1], reps: [5, 5, 5, 5], pr: false };
+    const waves = mode === '531'
+      ? [[.65, .75, .85], [.7, .8, .9], [.75, .85, .95]]
+      : [[.7, .8, .9], [.65, .75, .85], [.75, .85, .95]];
+    const label = `5’s PRO · ${phase.cycleWeek}주차`;
+    return { label, name: label, kind: phase.kind,
+      pcts: waves[phase.cycleWeek - 1].slice(), reps: [5, 5, 5], pr: false };
   }
 
-  function calendarWeek(wave, liftIndex) {
-    const index = Math.min(3, Math.max(0, integer(liftIndex, 0)));
-    return (waveNumber(wave) - 1) * 2 + Math.floor(index / 2) + 1;
+  function tmFor(lift, values) {
+    const number = finiteNumber(values && values[lift], LIFTS[lift].defaultTM);
+    return number > 0 ? number : LIFTS[lift].defaultTM;
   }
 
-  const api = { LOAD_STEP, ASSISTANCE_SET_COUNT, LIFTS, ORDER, EXERCISES, SOURCE_URL, IMPLEMENTATION_NOTES,
-    nfmt, roundLoad, exerciseById, optionsFor, defaultExercises, scheme, warmup, mainSets, fslSets, blocks, nextPosition, calendarWeek };
+  function supplementalPercent(settings, lift) {
+    const selected = finiteNumber(settings && settings.supplementalPct && settings.supplementalPct[lift], .8);
+    return Math.abs(selected - .85) < 1e-9 ? .85 : .8;
+  }
+
+  function restSeconds(value, fallback) {
+    const seconds = finiteNumber(value, fallback);
+    return Number.isSafeInteger(seconds) && seconds >= 0 && seconds <= 600 ? seconds : fallback;
+  }
+
+  function makeRow(sectionId, lift, stage, index, label, pct, reps, tm, rest) {
+    const exactKg = Number((tm * pct).toFixed(6));
+    return {
+      id: `${sectionId}-${stage}-${index + 1}`, sectionId, lift, stage,
+      label, pct, exactKg, kg: Math.max(BAR_WEIGHT, roundLoad(exactKg)),
+      reps, pr: false, rest
+    };
+  }
+
+  function buildPlan(dayIndex = 0, week = 1, tm = {}, settings = {}) {
+    const day = dayNumber(dayIndex);
+    const w = weekNumber(week);
+    const phase = phaseInfo(w);
+    const wave = scheme(settings.mode, w);
+    const restWarm = restSeconds(settings.restWarm, 60);
+    const restWork = restSeconds(settings.restWork, 180);
+    const isProtocol = phase.kind === 'deload' || phase.kind === 'test';
+    const split = isProtocol
+      ? [[['squat', phase.kind]], [['bench', phase.kind]], [['dead', phase.kind], ['press', phase.kind]]]
+      : [[['squat', 'main'], ['bench', 'supplemental']],
+        [['dead', 'main'], ['press', 'supplemental']],
+        [['squat', 'supplemental'], ['bench', 'main']]];
+
+    const sections = split[day].map(([lift, role], sectionIndex) => {
+      const id = `${String.fromCharCode(97 + day)}-${sectionIndex + 1}-${lift}-${role}`;
+      const name = LIFTS[lift].label;
+      const trainingMax = tmFor(lift, tm);
+      const warm = [[.4, 5], [.5, 5], [.6, 3]].map(([pct, reps], index) =>
+        makeRow(id, lift, 'warm', index, `${name} · 워밍업 ${index + 1}`, pct, reps, trainingMax, restWarm));
+      let work;
+      if (role === 'supplemental') {
+        const pct = phase.kind === 'anchor' ? wave.pcts[0] : supplementalPercent(settings, lift);
+        const title = phase.kind === 'anchor' ? 'FSL' : '보충';
+        work = Array.from({ length: 5 }, (_, index) => makeRow(id, lift, role, index,
+          `${name} · ${title} ${index + 1}/5`, pct, 5, trainingMax, restWork));
+      } else {
+        const title = role === 'deload' ? '디로드' : role === 'test' ? 'TM 확인' : '5’s PRO';
+        work = wave.pcts.map((pct, index) => makeRow(id, lift, role, index,
+          `${name} · ${title} ${index + 1}`, pct, wave.reps[index], trainingMax, restWork));
+      }
+      return { id, lift, role, name, tm: trainingMax, warm, work };
+    });
+    const label = `${String.fromCharCode(65 + day)} · ${sections.map(section => LIFTS[section.lift].label).join(' + ')}`;
+    return { label, phase, sections,
+      rows: sections.flatMap(section => [...section.warm, ...section.work]),
+      assistMin: phase.assistMin, assistMax: phase.assistMax };
+  }
+
+  // Advancing the schedule never changes loads or approves a TM increase.
+  function nextPosition(position = {}, _settings = {}) {
+    const block = boundedInteger(position.block, 1, Number.MAX_SAFE_INTEGER - 1, 1);
+    const week = weekNumber(position.week);
+    const dayIndex = dayNumber(position.dayIndex);
+    if (dayIndex < 2) return { block, week, dayIndex: dayIndex + 1,
+      newWeek: false, newBlock: false, reviewReason: null };
+    if (week === 11) return { block: block + 1, week: 1, dayIndex: 0,
+      newWeek: true, newBlock: true, reviewReason: 'test' };
+    return { block, week: week + 1, dayIndex: 0, newWeek: true, newBlock: false,
+      reviewReason: [3, 6, 10].includes(week) ? 'cycle' : null };
+  }
+
+  const api = { LOAD_STEP, BAR_WEIGHT, ASSISTANCE_SET_COUNT, ORDER, LIFTS, EXERCISES,
+    nfmt, roundLoad, exerciseById, optionsFor, defaultExercises, phaseInfo, scheme, buildPlan, nextPosition };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
-  global.KrypteiaLogic = api;
+  global.AwesomeLogic = api;
 })(typeof window !== 'undefined' ? window : globalThis);
