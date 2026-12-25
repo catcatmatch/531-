@@ -4,20 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#121712">
-  <meta name="description" content="주 2회 Krypteia. 바벨과 보조운동을 순서대로 기록하고, 지난 횟수와 휴식 시간을 확인하세요.">
+  <meta name="description" content="1000% Awesome. 주 3회 5’s PRO와 5×5, 워밍업 중량, 지난 보조운동 기록과 휴식 타이머.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Krypteia">
+  <meta name="apple-mobile-web-app-title" content="Awesome">
   <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
-  <link rel="icon" type="image/png" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="./icon-192.png">
   <link rel="stylesheet" href="./style.css">
-  <title>KRYPTEIA · 주 2회 스트렝스</title>
+  <title>1000% AWESOME · 주 3회 스트렝스</title>
 </head>
 <body>
 <div id="app">
   <header class="topbar">
-    <div class="brand"><img class="brand-icon" src="./icons/icon.svg" width="38" height="38" alt=""><div><b>KRYPTEIA</b><small>주 2회 · 꾸준하게, 여유 있게</small></div></div>
+    <div class="brand"><img class="brand-icon" src="./icon.svg" width="38" height="38" alt=""><div><b>1000% AWESOME</b><small>주 3회 · 한 세트씩, 꾸준하게</small></div></div>
     <button class="icon-btn" id="quick-settings" aria-label="설정 열기">⚙</button>
   </header>
   <div id="storage-banner" class="info-box amber storage-banner" role="alert" hidden></div>
@@ -27,6 +27,7 @@
     <section class="view hidden" id="view-timers"></section>
     <section class="view hidden" id="view-history"></section>
     <section class="view hidden" id="view-settings"></section>
+    <section class="view hidden" id="view-busy" aria-label="K Boges 바쁜 날 훈련"></section>
   </main>
   <div class="floating-timer" id="floating-timer" hidden>
     <div class="ft-meta"><span id="ft-label">휴식</span><small id="ft-phase"></small></div>
@@ -44,5 +45,7 @@
 <script src="./logic.js"></script>
 <script src="./model.js"></script>
 <script src="./app.js"></script>
+<script src="./busy-model.js"></script>
+<script src="./busy.js"></script>
 </body>
 </html>
